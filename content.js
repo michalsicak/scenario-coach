@@ -1249,7 +1249,49 @@ I put the null test first. NULL > 1000000 is not true, so a null would otherwise
 A UDF is right when the logic has no built-in form, such as a special parser or a Python library. Then I use a pandas UDF, which moves data in Arrow batches and works on whole columns. If SQL analysts need the same rule, a SQL UDF in Unity Catalog is as fast as built-ins.`,
  dq:'The logic calls a model API for each row. Does a pandas UDF solve the problem?',
  da:'Only partly. The time is now spent waiting for the network. Batch the calls, limit how many run in parallel so that you do not hit rate limits, and make retries safe, since Spark can run a task twice and you would pay twice. Write results to a table keyed by input, so a restart continues. For models served on Databricks, ai_query does much of this.',
- src:['udf/','udf/pandas'], note:'The code was not run. That the optimizer cannot look inside a Python UDF is general Spark knowledge; the page did not discuss it.'}
+ src:['udf/','udf/pandas'], note:'The code was not run. That the optimizer cannot look inside a Python UDF is general Spark knowledge; the page did not discuss it.'},
+/* Added Dec 25 from the gaps in the Dec 24 coaching session. */
+{id:'al-modes', day:2, w:1, h:'Four switches for one new column',
+ q:`Four teams run Auto Loader on the same feed. Tomorrow a new field, cached_tokens, appears. Team A uses the defaults and gives no schema. Team B gives a full schema and nothing else. Team C uses rescue. Team D uses failOnNewColumns.
+
+For each team: does the stream stop, and where does the new value go? Why is it safe for team A to restart?`,
+ r:[['D','A stops once and has the column after a restart. B keeps running and loses the field. C keeps running and keeps it in _rescued_data. D stops until a person acts'],
+    ['M','A: the new column is written to the schema location before the stream fails, so the restart begins with the new schema'],
+    ['M','A: the failed batch was never committed in the checkpoint, so its files are processed again. Nothing is lost and nothing is doubled'],
+    ['X','B is the dangerous one: mode none is the default with a given schema. No error, no rescue, no trace in the table'],
+    ['F','A and D belong in a job with retries or an alert. For B, set a rescued data column or pass the types as schema hints']],
+ a:`Team A runs addNewColumns, the default without a schema. The stream stops with UnknownFieldException, and after a restart the column is there.
+
+Team B gave a schema, so the default is none. The stream runs on, the field is ignored, and because no rescued data column is set, the value is not in the table at all. It still exists in the source files, as long as those are kept.
+
+Team C uses rescue. The schema never changes and the stream never stops. The value is in _rescued_data and waits for someone to use it.
+
+Team D stops, and a restart alone does not help. Somebody must update the schema or remove the file.
+
+Why is the restart safe for A? Two separate notes are kept. The schema location already holds the new column. The checkpoint does not hold the failed batch as finished. So the same files are read again, now with the full schema. With retries on the job, this takes minutes and nobody wakes up.`,
+ dq:'Team B notices after three weeks. How do they get the lost values back?',
+ da:'From the source files, if they still exist. The checkpoint marks them as processed, so a restart will not read them. Read those files once as a batch with the new schema, and MERGE cached_tokens into the table by event_id. Then change the setup so that it cannot happen again.',
+ src:['ingestion/cloud-object-storage/auto-loader/schema'], note:'The backfill steps are general practice, not from the docs page.'},
+
+{id:'al-repair', day:3, w:1, h:'Fixed the code, reran the job, same wrong number',
+ q:`For three days tokens arrived as text and were stored as NULL, with the original in _rescued_data. An engineer fixes the parser in the bronze stream and reruns the job. It is green. The three days are still wrong in silver and in the gold invoice table.
+
+Why did the rerun change nothing? Give the repair step by step, without billing anything twice. Which alert would have caught this on day one?`,
+ r:[['M','The checkpoint knows those files as processed. A rerun only picks up new files, so the old rows are never touched'],
+    ['F','Repair in place: read the affected rows from bronze, take the value from _rescued_data, and MERGE into silver on event_id'],
+    ['F','Then recompute gold for exactly those dates by replacing them, since gold does not notice a change in silver by itself'],
+    ['X','Resetting the checkpoint or appending a backfill reloads everything and doubles the good rows'],
+    ['P','Alert on the share of rows with rescued data or a NULL in a billing column. A log line is not an alert: somebody must be told']],
+ a:`A stream remembers files, not mistakes. Those three days are marked as done in the checkpoint. The new code applies to new files only.
+
+The values are not lost. They sit in _rescued_data in bronze, so I do not need the source.
+
+One: select the affected rows, where tokens is NULL, _rescued_data is not, and the date is in the range. Two: extract and clean the value, and count how many rows cannot be parsed. Three: MERGE into silver on event_id, and update only tokens. Running it twice gives the same result. Four: recompute gold for those dates with an overwrite of exactly these dates. Five: compare with the raw count and with a normal week. If invoices went out, finance issues corrections.
+
+The alert is a query every hour: the share of rows with rescued data or a NULL in tokens, per customer, with a notification to the owner of the table. Auto Loader rescuing a value is not an error, so no failure alert would ever fire.`,
+ dq:'Silver is itself a streaming table that reads bronze. What does your MERGE into silver do to the gold stream that reads silver?',
+ da:'A MERGE is not an append, so a stream that reads silver fails, or skips the commit if skipChangeCommits is set. In both cases gold does not get the correction by itself. That is why the plan recomputes gold for those dates explicitly, or makes gold a materialized view.',
+ src:['ingestion/cloud-object-storage/auto-loader/schema','ingestion/cloud-object-storage/auto-loader/','structured-streaming/delta-lake','sql/user/alerts/create'], note:'The repair order is engineering judgment built on the documented checkpoint behaviour.'}
 ];
 /* Focus areas, practised from the Program page. Listed weakest first. */
 const AREAS = [
